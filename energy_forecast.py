@@ -5,9 +5,13 @@ Method (deliberately simple, no ML):
   2. Level factor: recent 8 weeks of actuals / what the profile expected for those
      weeks, so the forecast follows any recent change in usage.
   3. Forecast daily kWh = profile x level factor.
-Spend = kWh x dummy unit rate (p/kWh) + dummy standing charge (p/day).
-ToU households are on dummy Economy 7 / Economy 10 tariffs instead: their daily
-kWh is split into peak and off-peak using their half-hourly history.
+Spend uses the real Low Carbon London tariffs in data/tariffs.xlsx:
+  - Std households: flat 14.228 p/kWh.
+  - ToU households: dynamic ToU (dToU) High / Normal / Low rates on the half-hourly
+    2013 schedule. Their daily kWh is spread over the 48 half-hours (actual readings,
+    or the household's typical shape for forecasts) and priced by that date's bands.
+    The schedule only covers 2013, so later dates reuse the 2013 schedule for the same
+    calendar date and are flagged as estimates. Before 2013 they paid the flat rate.
 
 Outputs a Power BI-ready star schema of CSVs in ./output.
 Run: python energy_forecast.py
@@ -20,6 +24,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data" / "archive"
 HHBLOCK_DIR = DATA_DIR / "hhblock_dataset" / "hhblock_dataset"
+TARIFF_FILE = ROOT / "data" / "tariffs.xlsx"
 OUTPUT_DIR = ROOT / "output"
 
 CALENDAR_START = pd.Timestamp("2011-11-01")
@@ -35,24 +40,11 @@ LEVEL_WINDOW_DAYS = 56          # recent window used for the level factor
 LEVEL_CLIP = (0.5, 2.0)
 MIN_COHORT_HOUSEHOLDS = 30      # smaller Acorn groups use the overall seasonal index
 
-RANDOM_SEED = 42
-UNIT_RATE_RANGE_P_PER_KWH = (20.0, 35.0)
-STANDING_CHARGE_RANGE_P_PER_DAY = (40.0, 65.0)
-
-# Dummy two-rate tariffs for ToU households: (peak range, off-peak range) in p/kWh
-# and off-peak windows in local clock time as [start, end).
-TOU_TARIFFS = {
-    "Economy 7": {
-        "peak_range": (28.0, 38.0),
-        "off_peak_range": (12.0, 18.0),
-        "off_peak_windows": [("00:30", "07:30")],
-    },
-    "Economy 10": {
-        "peak_range": (28.0, 36.0),
-        "off_peak_range": (16.0, 22.0),
-        "off_peak_windows": [("00:00", "05:00"), ("13:00", "16:00"), ("20:00", "22:00")],
-    },
-}
+# The published dToU schedule covers 2013 only (the trial year)
+DTOU_START = pd.Timestamp("2013-01-01")
+DTOU_END = pd.Timestamp("2013-12-31")
+BANDS = ["High", "Normal", "Low"]
+HH_COLS = [f"hh_{i}" for i in range(48)]  # hh_0 = 00:00-00:30
 
 # England & Wales bank holidays. The supplied uk_bank_holidays.csv has several
 # day/month swaps (e.g. 2012-07-05 for 2012-05-07) and stops at 2014.
@@ -105,108 +97,135 @@ def build_calendar():
     })
 
 
-def off_peak_mask(tariff_type):
-    """Boolean array over the 48 half-hours (hh_0 = 00:00-00:30), True when off-peak."""
-    starts = np.arange(48) * 30
-    mask = np.zeros(48, dtype=bool)
-    for start, end in TOU_TARIFFS[tariff_type]["off_peak_windows"]:
-        start_min, end_min = (int(t[:2]) * 60 + int(t[3:]) for t in (start, end))
-        mask |= (starts >= start_min) & (starts < end_min)
-    return mask
-
-
-def build_tariffs(households):
-    """Dummy tariff per household (seeded, reproducible).
-
-    Std households get a single unit rate; ToU households get Economy 7 or
-    Economy 10 peak/off-peak rates. Everyone has a standing charge.
-    """
-    rng = np.random.default_rng(RANDOM_SEED)
-    n = len(households)
-    unit_rate = rng.uniform(*UNIT_RATE_RANGE_P_PER_KWH, n).round(2)
-    standing_charge = rng.uniform(*STANDING_CHARGE_RANGE_P_PER_DAY, n).round(2)
-
-    # ToU draws come after the original draws so Std tariffs are unchanged
-    is_tou = households["stdorToU"].eq("ToU").to_numpy()
-    tariff_type = np.where(is_tou, rng.choice(list(TOU_TARIFFS), n), "Standard")
-    peak_rate = np.full(n, np.nan)
-    off_peak_rate = np.full(n, np.nan)
-    off_peak_hours = np.full(n, "", dtype=object)
-    for name, spec in TOU_TARIFFS.items():
-        selected = tariff_type == name
-        peak_rate[selected] = rng.uniform(*spec["peak_range"], n).round(2)[selected]
-        off_peak_rate[selected] = rng.uniform(*spec["off_peak_range"], n).round(2)[selected]
-        off_peak_hours[selected] = ", ".join(f"{s}-{e}" for s, e in spec["off_peak_windows"])
-
-    return pd.DataFrame({
-        "LCLid": households["LCLid"].to_numpy(),
-        "tariff_type": tariff_type,
-        "variable_rate_p_per_kwh": np.where(is_tou, np.nan, unit_rate),
-        "peak_rate_p_per_kwh": peak_rate,
-        "off_peak_rate_p_per_kwh": off_peak_rate,
-        "off_peak_hours": off_peak_hours,
-        "daily_charge_p_per_day": standing_charge,
-        "currency": "GBP",
+def load_tariffs():
+    """Real Low Carbon London tariffs: rates (p/kWh) and the 2013 half-hourly dToU schedule."""
+    rates = pd.read_excel(TARIFF_FILE, sheet_name="TariffRates").rename(columns={
+        "Tariff_Category": "tariff_category",
+        "ToU_TariffSubCategory": "band",
+        "Tariff_p/kWh": "rate_p_per_kwh",
     })
+    # Some labels in the workbook carry trailing spaces (e.g. "ToU ")
+    rates["tariff_category"] = rates["tariff_category"].str.strip()
+    rates["band"] = rates["band"].str.strip().fillna("Flat")
+    schedule = pd.read_excel(TARIFF_FILE, sheet_name="TariffDateTime")
+    schedule = schedule.rename(columns={"TariffDateTime": "datetime", "Tariff": "band"})
+    schedule["band"] = schedule["band"].str.strip()
+    return rates, schedule
 
 
-def load_off_peak_history(households, tariffs):
-    """Daily total and off-peak kWh from the half-hourly blocks, for ToU-tariff households."""
-    tou = tariffs.loc[tariffs["tariff_type"] != "Standard", ["LCLid", "tariff_type"]]
-    blocks = households.loc[households["LCLid"].isin(tou["LCLid"]), "block"].unique()
-    hh_cols = [f"hh_{i}" for i in range(48)]
-    masks = {name: off_peak_mask(name) for name in TOU_TARIFFS}
+def build_tou_schedule(schedule, rates):
+    """Half-hourly dToU band from 2013 to the calendar end.
 
-    frames = []
-    for block in sorted(blocks):
-        hh = pd.read_csv(HHBLOCK_DIR / f"{block}.csv", dtype={"LCLid": "string"}, parse_dates=["day"])
-        hh = hh.merge(tou, on="LCLid")
-        values = hh[hh_cols].to_numpy(dtype=float)
-        mask = np.stack([masks[t] for t in hh["tariff_type"]])
-        frames.append(pd.DataFrame({
-            "LCLid": hh["LCLid"],
-            "date": hh["day"],
-            "hh_kwh": np.nansum(values, axis=1),
-            "off_peak_hh_kwh": np.nansum(np.where(mask, values, 0.0), axis=1),
-        }))
-    return pd.concat(frames, ignore_index=True).drop_duplicates(["LCLid", "date"])
-
-
-def split_off_peak(frame, off_peak_hist, calendar, tariffs, train_end=None):
-    """Add peak_kwh / off_peak_kwh to a daily kWh frame (left blank for Standard tariffs).
-
-    With train_end=None (actuals) each day's own half-hourly split is used where known.
-    Otherwise, and as a fallback, the household's off-peak share by month x day type
-    from history up to train_end is applied.
+    Dates after 2013 reuse the band for the same month, day and half-hour in 2013
+    and are flagged as estimates.
     """
-    hist = off_peak_hist if train_end is None else off_peak_hist[off_peak_hist["date"] <= train_end]
-    hist = hist.merge(calendar[["date", "month", "day_type"]], on="date")
-    hist = hist.merge(tariffs[["LCLid", "tariff_type"]], on="LCLid")
+    source = schedule.assign(
+        month_day=schedule["datetime"].dt.strftime("%m-%d"),
+        half_hour=schedule["datetime"].dt.hour * 2 + schedule["datetime"].dt.minute // 30,
+    )
+    grid = pd.DataFrame({"date": pd.date_range(DTOU_START, CALENDAR_END, freq="D")})
+    grid = grid.merge(pd.DataFrame({"half_hour": range(48)}), how="cross")
+    grid["month_day"] = grid["date"].dt.strftime("%m-%d")
+    grid = grid.merge(source[["month_day", "half_hour", "band"]], how="left", on=["month_day", "half_hour"])
+    if grid["band"].isna().any():
+        raise ValueError("dToU schedule is missing half-hours")
 
-    def share(keys):
-        sums = hist.groupby(keys, as_index=False)[["off_peak_hh_kwh", "hh_kwh"]].sum()
-        sums["share"] = sums["off_peak_hh_kwh"] / sums["hh_kwh"].where(sums["hh_kwh"] > 0)
-        return sums[keys + ["share"]]
+    grid["datetime"] = grid["date"] + pd.to_timedelta(grid["half_hour"] * 30, unit="min")
+    grid["time"] = grid["datetime"].dt.strftime("%H:%M")
+    tou_rates = rates[rates["tariff_category"] == "ToU"].set_index("band")["rate_p_per_kwh"]
+    grid["rate_p_per_kwh"] = grid["band"].map(tou_rates)
+    grid["is_estimate"] = grid["date"] > DTOU_END
+    grid["schedule_source"] = np.where(
+        grid["is_estimate"], "Estimate (2013 schedule projected)", "Published 2013 schedule"
+    )
+    return grid[["datetime", "date", "half_hour", "time", "band", "rate_p_per_kwh", "is_estimate", "schedule_source"]]
 
+
+def load_tou_half_hourly(households):
+    """Half-hourly kWh (hh_0..hh_47 per day) for ToU households."""
+    tou = households.loc[households["stdorToU"] == "ToU", ["LCLid", "block"]]
+    frames = []
+    for block in sorted(tou["block"].unique()):
+        hh = pd.read_csv(
+            HHBLOCK_DIR / f"{block}.csv",
+            dtype={"LCLid": "string", **dict.fromkeys(HH_COLS, "float32")},
+            parse_dates=["day"],
+        )
+        frames.append(hh[hh["LCLid"].isin(tou["LCLid"])])
+    hh = pd.concat(frames, ignore_index=True).rename(columns={"day": "date"})
+    return hh.drop_duplicates(["LCLid", "date"])
+
+
+def half_hour_shapes(tou_hh, calendar, train_end):
+    """Share of daily kWh in each half-hour by household x month x day type.
+
+    Returns the lookup tables, finest first (falling back to the household's overall
+    shape), plus the shape of all ToU households as a final fallback.
+    """
+    hist = tou_hh[tou_hh["date"] <= train_end].merge(calendar[["date", "month", "day_type"]], on="date")
+    tables = []
+    for keys in (["LCLid", "month", "day_type"], ["LCLid"]):
+        sums = hist.groupby(keys)[HH_COLS].sum()
+        tables.append((keys, sums.div(sums.sum(axis=1), axis=0).dropna()))
+    overall = hist[HH_COLS].sum()
+    return tables, (overall / overall.sum()).to_numpy()
+
+
+def lookup_shapes(rows, tables, overall):
+    shapes = np.full((len(rows), 48), np.nan)
+    for keys, table in tables:
+        todo = np.isnan(shapes[:, 0])
+        wanted = rows.loc[todo, keys]
+        index = pd.MultiIndex.from_frame(wanted) if len(keys) > 1 else pd.Index(wanted[keys[0]])
+        pos = table.index.get_indexer(index)
+        shapes[np.flatnonzero(todo)[pos >= 0]] = table.to_numpy()[pos[pos >= 0]]
+    shapes[np.isnan(shapes[:, 0])] = overall
+    return shapes
+
+
+def split_tou_bands(frame, households, calendar, tou_schedule, tou_hh, train_end=None):
+    """Add High / Normal / Low kWh and the tariff applied to a daily kWh frame.
+
+    dToU applies to ToU households from 2013. Each day's kWh is spread over the 48
+    half-hours and summed by that date's band. For actuals (train_end=None) the day's
+    own half-hourly readings give the spread; otherwise, and as a fallback, the
+    household's typical shape from history up to train_end does.
+    """
     frame = (
-        frame.merge(tariffs[["LCLid", "tariff_type"]], on="LCLid")
+        frame.merge(households[["LCLid", "stdorToU"]], on="LCLid")
         .merge(calendar[["date", "month", "day_type"]], on="date")
     )
-    tou = frame["tariff_type"] != "Standard"
-    rows = frame.loc[tou, ["LCLid", "date", "month", "day_type", "tariff_type"]]
-    if train_end is None:
-        day = hist[["LCLid", "date"]].assign(share=hist["off_peak_hh_kwh"] / hist["hh_kwh"].where(hist["hh_kwh"] > 0))
-        rows = rows.merge(day, how="left", on=["LCLid", "date"])
-    else:
-        rows = rows.assign(share=np.nan)
-    for keys in (["LCLid", "month", "day_type"], ["LCLid"], ["tariff_type"]):
-        fallback = rows[keys].merge(share(keys), how="left", on=keys)["share"].to_numpy()
-        rows["share"] = rows["share"].fillna(pd.Series(fallback, index=rows.index))
+    is_tou = frame["stdorToU"].eq("ToU").to_numpy()
+    dtou = is_tou & (frame["date"] >= DTOU_START).to_numpy()
+    rows = frame.loc[dtou, ["LCLid", "date", "month", "day_type"]].reset_index(drop=True)
 
-    frame["off_peak_kwh"] = np.nan
-    frame.loc[tou, "off_peak_kwh"] = frame.loc[tou, "kwh"].to_numpy() * rows["share"].to_numpy()
-    frame["peak_kwh"] = frame["kwh"] - frame["off_peak_kwh"]
-    return frame[["LCLid", "date", "kwh", "peak_kwh", "off_peak_kwh"]]
+    spread = np.full((len(rows), 48), np.nan)
+    if train_end is None:
+        day = rows[["LCLid", "date"]].merge(tou_hh, how="left", on=["LCLid", "date"])[HH_COLS].to_numpy(float)
+        totals = np.nansum(day, axis=1)
+        known = totals > 0
+        spread[known] = np.nan_to_num(day[known]) / totals[known, None]
+    missing = np.isnan(spread[:, 0])
+    tables, overall = half_hour_shapes(tou_hh, calendar, train_end or CALENDAR_END)
+    spread[missing] = lookup_shapes(rows[missing].reset_index(drop=True), tables, overall)
+
+    bands = tou_schedule.pivot(index="date", columns="half_hour", values="band")
+    day_bands = bands.to_numpy()[bands.index.get_indexer(rows["date"])]
+    kwh = frame.loc[dtou, "kwh"].to_numpy()
+    for band in BANDS:
+        column = f"{band.lower()}_kwh"
+        frame[column] = np.nan
+        frame.loc[dtou, column] = kwh * (spread * (day_bands == band)).sum(axis=1)
+
+    after_trial = (frame["date"] > DTOU_END).to_numpy()
+    frame["tariff_applied"] = np.select(
+        [~is_tou, ~dtou, ~after_trial],
+        ["Std flat rate", "Flat rate (before dToU trial)", "dToU published 2013"],
+        "dToU estimate (2013 schedule projected)",
+    )
+    frame["is_estimated_tariff"] = dtou & after_trial
+    return frame[["LCLid", "date", "kwh"] + [f"{b.lower()}_kwh" for b in BANDS]
+                 + ["tariff_applied", "is_estimated_tariff"]]
 
 
 def seasonal_index(hist):
@@ -281,22 +300,21 @@ def forecast(daily, calendar, households, train_end, horizon_end):
     return grid[["LCLid", "date", "kwh"]]
 
 
-def add_costs(fact, tariffs):
-    rate_cols = ["variable_rate_p_per_kwh", "peak_rate_p_per_kwh", "off_peak_rate_p_per_kwh", "daily_charge_p_per_day"]
-    fact = fact.merge(tariffs[["LCLid", "tariff_type"] + rate_cols], on="LCLid")
-    two_rate = fact["peak_kwh"] * fact["peak_rate_p_per_kwh"] + fact["off_peak_kwh"] * fact["off_peak_rate_p_per_kwh"]
-    single_rate = fact["kwh"] * fact["variable_rate_p_per_kwh"]
-    fact["variable_cost_gbp"] = np.where(fact["tariff_type"] == "Standard", single_rate, two_rate) / 100
-    fact["fixed_cost_gbp"] = fact["daily_charge_p_per_day"] / 100
-    fact["total_cost_gbp"] = fact["variable_cost_gbp"] + fact["fixed_cost_gbp"]
-    return fact.drop(columns=["tariff_type"] + rate_cols)
+def add_costs(frame, rates):
+    """cost_gbp: dToU band kWh x band rates, or total kWh x the flat Std rate."""
+    rate = rates.set_index(["tariff_category", "band"])["rate_p_per_kwh"]
+    dtou = frame["tariff_applied"].str.startswith("dToU")
+    dtou_pence = sum(frame[f"{b.lower()}_kwh"] * rate[("ToU", b)] for b in BANDS)
+    flat_pence = frame["kwh"] * rate[("Std", "Flat")]
+    frame["cost_gbp"] = np.where(dtou, dtou_pence, flat_pence) / 100
+    return frame
 
 
 def backtest_accuracy(backtest, actual):
     """Compare backtest forecast with actuals (both already costed) on days where both exist."""
     matched = backtest.merge(actual, on=["LCLid", "date"], suffixes=("_forecast", "_actual"))
     for kind in ("forecast", "actual"):
-        matched[f"{kind}_cost_gbp"] = matched[f"total_cost_gbp_{kind}"]
+        matched[f"{kind}_cost_gbp"] = matched[f"cost_gbp_{kind}"]
     matched["abs_error_kwh"] = (matched["kwh_forecast"] - matched["kwh_actual"]).abs()
 
     per_household = matched.groupby("LCLid").agg(
@@ -320,11 +338,15 @@ def backtest_accuracy(backtest, actual):
         "MAE kWh/day": matched["abs_error_kwh"].mean(),
         "actual cost GBP": matched["actual_cost_gbp"].sum(),
         "forecast cost GBP": matched["forecast_cost_gbp"].sum(),
-        "ToU off-peak share, actual": matched["off_peak_kwh_actual"].sum()
-        / matched["kwh_actual"].where(matched["off_peak_kwh_actual"].notna()).sum(),
-        "ToU off-peak share, forecast": matched["off_peak_kwh_forecast"].sum()
-        / matched["kwh_forecast"].where(matched["off_peak_kwh_forecast"].notna()).sum(),
     }
+    dtou = matched["high_kwh_actual"].notna()
+    for kind in ("actual", "forecast"):
+        summary[f"dToU cost GBP, {kind}"] = matched.loc[dtou, f"{kind}_cost_gbp"].sum()
+    for band in ("high", "low"):
+        for kind in ("actual", "forecast"):
+            summary[f"dToU {band} share, {kind}"] = (
+                matched.loc[dtou, f"{band}_kwh_{kind}"].sum() / matched.loc[dtou, f"kwh_{kind}"].sum()
+            )
     backtest_cols = list(backtest.columns)
     matched_backtest = matched.rename(columns={f"{c}_forecast": c for c in backtest_cols})[backtest_cols]
     return matched_backtest, per_household.reset_index(), summary
@@ -363,16 +385,24 @@ def main():
     daily = load_daily()
     households = load_households()
     calendar = build_calendar()
-    tariffs = build_tariffs(households)
+    rates, schedule = load_tariffs()
+    tou_schedule = build_tou_schedule(schedule, rates)
     print(f"  {len(daily):,} clean household-days for {daily['LCLid'].nunique():,} households")
-    print("  Tariffs: " + ", ".join(f"{k} {v:,}" for k, v in tariffs["tariff_type"].value_counts().items()))
+    print("  Tariff rates (p/kWh): " + ", ".join(
+        f"{r.tariff_category} {r.band} {r.rate_p_per_kwh}" for r in rates.itertuples()
+    ))
     print("Loading half-hourly data for ToU households...")
-    off_peak_hist = load_off_peak_history(households, tariffs)
-    actual = add_costs(split_off_peak(daily, off_peak_hist, calendar, tariffs), tariffs)
+    tou_hh = load_tou_half_hourly(households)
+
+    def split_and_cost(frame, train_end=None):
+        split = split_tou_bands(frame, households, calendar, tou_schedule, tou_hh, train_end)
+        return add_costs(split, rates)
+
+    actual = split_and_cost(daily)
 
     print("Backtest: train to 2013-11-30, forecast Dec 2013 - Feb 2014...")
-    backtest = forecast(daily, calendar, households, BACKTEST_TRAIN_END, BACKTEST_END)
-    backtest = add_costs(split_off_peak(backtest, off_peak_hist, calendar, tariffs, BACKTEST_TRAIN_END), tariffs)
+    backtest = split_and_cost(forecast(daily, calendar, households, BACKTEST_TRAIN_END, BACKTEST_END),
+                              BACKTEST_TRAIN_END)
     backtest, accuracy, summary = backtest_accuracy(backtest, actual)
     for name, value in summary.items():
         if "WAPE" in name or name == "bias" or "share" in name:
@@ -386,17 +416,19 @@ def main():
     final_forecast = forecast(daily, calendar, households, FORECAST_TRAIN_END, FORECAST_END)
     print(f"  {final_forecast['LCLid'].nunique():,} households forecast")
     sanity_checks(daily, final_forecast)
-    final_forecast = add_costs(
-        split_off_peak(final_forecast, off_peak_hist, calendar, tariffs, FORECAST_TRAIN_END), tariffs
-    )
+    final_forecast = split_and_cost(final_forecast, FORECAST_TRAIN_END)
 
     fact = pd.concat([
         actual.assign(scenario="Actual"),
         backtest.assign(scenario="Backtest"),
         final_forecast.assign(scenario="Forecast"),
     ], ignore_index=True)
-    value_cols = ["kwh", "peak_kwh", "off_peak_kwh", "variable_cost_gbp", "fixed_cost_gbp", "total_cost_gbp"]
-    fact = fact[["LCLid", "date", "scenario"] + value_cols].round(dict.fromkeys(value_cols, 4))
+    value_cols = ["kwh", "high_kwh", "normal_kwh", "low_kwh", "cost_gbp"]
+    fact = fact[["LCLid", "date", "scenario"] + value_cols + ["tariff_applied", "is_estimated_tariff"]]
+    fact = fact.round(dict.fromkeys(value_cols, 4))
+    print("\nCost by tariff applied (GBP):")
+    print(fact.pivot_table(index="tariff_applied", columns="scenario", values="cost_gbp", aggfunc="sum")
+          .round(0).fillna(0).to_string())
 
     spot_id = "MAC000002" if "MAC000002" in set(final_forecast["LCLid"]) else final_forecast["LCLid"].iloc[0]
     spot_check(fact, spot_id)
@@ -407,14 +439,16 @@ def main():
 
     outputs = {
         "dim_household.csv": dim_household,
-        "dim_tariff.csv": tariffs,
+        "dim_tariff_rate.csv": rates,
+        "dim_tou_schedule.csv": tou_schedule,
         "dim_date.csv": calendar,
         "fact_daily_energy.csv": fact,
         "backtest_accuracy.csv": accuracy.round(4),
     }
     print("\nWriting outputs...")
     for name, frame in outputs.items():
-        frame.to_csv(OUTPUT_DIR / name, index=False, date_format="%Y-%m-%d")
+        date_format = "%Y-%m-%d %H:%M" if name == "dim_tou_schedule.csv" else "%Y-%m-%d"
+        frame.to_csv(OUTPUT_DIR / name, index=False, date_format=date_format)
         print(f"  {name}: {len(frame):,} rows")
     print("\nRows by scenario:")
     print(fact["scenario"].value_counts().to_string())

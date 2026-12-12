@@ -18,3 +18,7 @@ Thumbs.db
 
 # Power BI temp/lock files
 ~$*.pbix
+
+# Power BI Desktop local files (data cache and machine-specific settings), rebuilt on refresh
+**/.pbi/cache.abf
+**/.pbi/localSettings.json

@@ -38,59 +38,70 @@ table fact_daily_energy
 
 		annotation PBI_FormatHint = {"isGeneralNumber":true}
 
-	column peak_kwh
+	column high_kwh
+		dataType: double
+		lineageTag: 4e51bba0-d6dd-4a6e-84a8-212f97665cfa
+		summarizeBy: sum
+		sourceColumn: high_kwh
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column normal_kwh
+		dataType: double
+		lineageTag: 71c24aad-1509-4364-98f3-490c9358e8dc
+		summarizeBy: sum
+		sourceColumn: normal_kwh
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column low_kwh
+		dataType: double
+		lineageTag: 859d8e78-ec47-4c47-b261-40c5f62cfe5c
+		summarizeBy: sum
+		sourceColumn: low_kwh
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column cost_gbp
+		dataType: double
+		lineageTag: 9560053d-2fc6-4fc8-913b-e0f4e251a88f
+		summarizeBy: sum
+		sourceColumn: cost_gbp
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column tariff_applied
 		dataType: string
-		lineageTag: 82cb0903-aabb-4bb7-8d18-db5a2c1e8957
+		lineageTag: 1a001bf2-eec6-461c-b73f-5185df47c29a
 		summarizeBy: none
-		sourceColumn: peak_kwh
+		sourceColumn: tariff_applied
 
 		annotation SummarizationSetBy = Automatic
 
-	column off_peak_kwh
-		dataType: string
-		lineageTag: a5089b56-4c53-401c-abbd-32a2cbfa7edd
+	column is_estimated_tariff
+		dataType: boolean
+		formatString: """TRUE"";""TRUE"";""FALSE"""
+		lineageTag: 425473d7-91d1-428d-9c32-b26221220d26
 		summarizeBy: none
-		sourceColumn: off_peak_kwh
+		sourceColumn: is_estimated_tariff
 
 		annotation SummarizationSetBy = Automatic
-
-	column variable_cost_gbp
-		dataType: double
-		lineageTag: df16c808-071a-4b1c-b9a0-6928d2b60e55
-		summarizeBy: sum
-		sourceColumn: variable_cost_gbp
-
-		annotation SummarizationSetBy = Automatic
-
-		annotation PBI_FormatHint = {"isGeneralNumber":true}
-
-	column fixed_cost_gbp
-		dataType: double
-		lineageTag: e86f75e2-5b64-4420-b907-3e8088e5570d
-		summarizeBy: sum
-		sourceColumn: fixed_cost_gbp
-
-		annotation SummarizationSetBy = Automatic
-
-		annotation PBI_FormatHint = {"isGeneralNumber":true}
-
-	column total_cost_gbp
-		dataType: double
-		lineageTag: 733fb217-1f42-4732-aa3d-804aa7136295
-		summarizeBy: sum
-		sourceColumn: total_cost_gbp
-
-		annotation SummarizationSetBy = Automatic
-
-		annotation PBI_FormatHint = {"isGeneralNumber":true}
 
 	partition fact_daily_energy = m
 		mode: import
 		source =
 				let
-				  Source = Csv.Document(File.Contents("C:\Users\ryan1\Documents\Data Projects\Energy Forecaster\output\fact_daily_energy.csv"), [Delimiter = ",", Columns = 9, QuoteStyle = QuoteStyle.None]),
+				  Source = Csv.Document(File.Contents("C:\Users\ryan1\Documents\Data Projects\Energy Forecaster\output\fact_daily_energy.csv"), [Delimiter = ",", Columns = 10, QuoteStyle = QuoteStyle.None]),
 				  #"Promoted headers" = Table.PromoteHeaders(Source, [PromoteAllScalars = true]),
-				  #"Changed column type" = Table.TransformColumnTypes(#"Promoted headers", {{"LCLid", type text}, {"date", type date}, {"scenario", type text}, {"kwh", type number}, {"peak_kwh", type text}, {"off_peak_kwh", type text}, {"variable_cost_gbp", type number}, {"fixed_cost_gbp", type number}, {"total_cost_gbp", type number}}, "en-US")
+				  #"Changed column type" = Table.TransformColumnTypes(#"Promoted headers", {{"LCLid", type text}, {"date", type date}, {"scenario", type text}, {"kwh", type number}, {"high_kwh", type number}, {"normal_kwh", type number}, {"low_kwh", type number}, {"cost_gbp", type number}, {"tariff_applied", type text}, {"is_estimated_tariff", type logical}}, "en-US")
 				in
 				  #"Changed column type"
 

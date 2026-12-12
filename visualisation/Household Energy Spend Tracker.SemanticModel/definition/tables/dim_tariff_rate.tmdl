@@ -1,0 +1,41 @@
+table dim_tariff_rate
+	lineageTag: 99773ff6-e954-4ce5-84b4-35b09f435ec8
+
+	column tariff_category
+		dataType: string
+		lineageTag: 647d301b-eedd-447f-acd7-be65710ea243
+		summarizeBy: none
+		sourceColumn: tariff_category
+
+		annotation SummarizationSetBy = Automatic
+
+	column band
+		dataType: string
+		lineageTag: 04f43a18-04d2-4a9c-a885-d2cd5d6f8639
+		summarizeBy: none
+		sourceColumn: band
+
+		annotation SummarizationSetBy = Automatic
+
+	column rate_p_per_kwh
+		dataType: double
+		lineageTag: 7d6199d9-9bce-47ab-b5ee-705058d7becb
+		summarizeBy: none
+		sourceColumn: rate_p_per_kwh
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	partition dim_tariff_rate = m
+		mode: import
+		source =
+				let
+				  Source = Csv.Document(File.Contents("C:\Users\ryan1\Documents\Data Projects\Energy Forecaster\output\dim_tariff_rate.csv"), [Delimiter = ",", Columns = 3, QuoteStyle = QuoteStyle.None]),
+				  #"Promoted headers" = Table.PromoteHeaders(Source, [PromoteAllScalars = true]),
+				  #"Changed column type" = Table.TransformColumnTypes(#"Promoted headers", {{"tariff_category", type text}, {"band", type text}, {"rate_p_per_kwh", type number}}, "en-US")
+				in
+				  #"Changed column type"
+
+	annotation PBI_ResultType = Table
+

@@ -440,15 +440,14 @@ def main():
     outputs = {
         "dim_household.csv": dim_household,
         "dim_tariff_rate.csv": rates,
-        "dim_tou_schedule.csv": tou_schedule,
+        "dim_tou_schedule.csv": tou_schedule.assign(datetime=tou_schedule["datetime"].dt.strftime("%Y-%m-%d %H:%M")),
         "dim_date.csv": calendar,
         "fact_daily_energy.csv": fact,
         "backtest_accuracy.csv": accuracy.round(4),
     }
     print("\nWriting outputs...")
     for name, frame in outputs.items():
-        date_format = "%Y-%m-%d %H:%M" if name == "dim_tou_schedule.csv" else "%Y-%m-%d"
-        frame.to_csv(OUTPUT_DIR / name, index=False, date_format=date_format)
+        frame.to_csv(OUTPUT_DIR / name, index=False, date_format="%Y-%m-%d")
         print(f"  {name}: {len(frame):,} rows")
     print("\nRows by scenario:")
     print(fact["scenario"].value_counts().to_string())

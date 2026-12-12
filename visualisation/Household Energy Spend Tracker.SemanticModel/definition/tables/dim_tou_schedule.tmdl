@@ -1,0 +1,88 @@
+table dim_tou_schedule
+	lineageTag: ae6e02fc-38a6-4f5a-9802-7f1b6734d08e
+
+	column datetime
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: c7d3372c-bade-4c3a-a723-3dbc791fc480
+		summarizeBy: none
+		sourceColumn: datetime
+
+		annotation SummarizationSetBy = Automatic
+
+	column date
+		dataType: dateTime
+		formatString: Long Date
+		lineageTag: b0b8c7d9-df82-427d-8493-e9fdfdf2c636
+		summarizeBy: none
+		sourceColumn: date
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation UnderlyingDateTimeDataType = Date
+
+	column half_hour
+		dataType: int64
+		formatString: 0
+		lineageTag: 7c7fc66a-963d-4c0c-b6cb-b83870d435d5
+		summarizeBy: none
+		sourceColumn: half_hour
+
+		annotation SummarizationSetBy = Automatic
+
+	column time
+		dataType: string
+		lineageTag: 9405b029-fb14-4eb1-babe-bfaeca81103d
+		summarizeBy: none
+		sourceColumn: time
+		sortByColumn: half_hour
+
+		annotation SummarizationSetBy = Automatic
+
+	column band
+		dataType: string
+		lineageTag: 7afde129-62a0-4d7d-9a46-d6ac21cd9b47
+		summarizeBy: none
+		sourceColumn: band
+
+		annotation SummarizationSetBy = Automatic
+
+	column rate_p_per_kwh
+		dataType: double
+		lineageTag: b4f2a00c-7384-4de9-a8ad-cbbf950e4a06
+		summarizeBy: none
+		sourceColumn: rate_p_per_kwh
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column is_estimate
+		dataType: boolean
+		formatString: """TRUE"";""TRUE"";""FALSE"""
+		lineageTag: 09a56eef-83c0-4b7f-a351-322ae3e9ce98
+		summarizeBy: none
+		sourceColumn: is_estimate
+
+		annotation SummarizationSetBy = Automatic
+
+	column schedule_source
+		dataType: string
+		lineageTag: dfffde4f-3345-487d-aa31-59e8e4e2a6e7
+		summarizeBy: none
+		sourceColumn: schedule_source
+
+		annotation SummarizationSetBy = Automatic
+
+	partition dim_tou_schedule = m
+		mode: import
+		source =
+				let
+				  Source = Csv.Document(File.Contents("C:\Users\ryan1\Documents\Data Projects\Energy Forecaster\output\dim_tou_schedule.csv"), [Delimiter = ",", Columns = 8, QuoteStyle = QuoteStyle.None]),
+				  #"Promoted headers" = Table.PromoteHeaders(Source, [PromoteAllScalars = true]),
+				  #"Changed column type" = Table.TransformColumnTypes(#"Promoted headers", {{"datetime", type datetime}, {"date", type date}, {"half_hour", Int64.Type}, {"time", type text}, {"band", type text}, {"rate_p_per_kwh", type number}, {"is_estimate", type logical}, {"schedule_source", type text}}, "en-US")
+				in
+				  #"Changed column type"
+
+	annotation PBI_ResultType = Table
+

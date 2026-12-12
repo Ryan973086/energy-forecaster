@@ -30,7 +30,11 @@ relationship 5a73667c-2c92-6543-aec1-12cdcd8bb7d3
 	fromColumn: fact_daily_energy.date
 	toColumn: dim_date.date
 
-relationship 8b65ad24-0a94-8b0b-2524-e42ef8cd7198
-	fromColumn: fact_daily_energy.LCLid
-	toColumn: dim_tariff.LCLid
+relationship 9b3a2cef-e5cf-4720-bbdf-84df08225891
+	fromColumn: dim_tou_schedule.date
+	toColumn: dim_date.date
+
+relationship e0c9a7f2-4b1d-4c8e-9f3a-6d2b5e8a1c47
+	fromColumn: dim_tou_schedule.band
+	toColumn: dim_tariff_rate.band
 

@@ -9,7 +9,7 @@ model Model
 
 annotation __PBI_TimeIntelligenceEnabled = 1
 
-annotation PBI_QueryOrder = ["fact_daily_energy","backtest_accuracy","dim_date","dim_household","dim_tariff"]
+annotation PBI_QueryOrder = ["fact_daily_energy","backtest_accuracy","dim_date","dim_household","dim_tariff_rate","dim_tou_schedule"]
 
 annotation PBI_ProTooling = ["DevMode"]
 
@@ -22,7 +22,8 @@ ref table LocalDateTable_8ce31f8a-93c2-4a83-822f-9628a5c64ebe
 ref table dim_household
 ref table LocalDateTable_0b0a8480-c510-4b82-9ca8-4abf448b63e6
 ref table LocalDateTable_aff477dc-23ee-4507-812c-715446119e39
-ref table dim_tariff
+ref table dim_tariff_rate
+ref table dim_tou_schedule
 
 ref cultureInfo en-NZ
 

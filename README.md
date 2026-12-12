@@ -85,6 +85,7 @@ Backtest rows are kept only on days that also have an actual reading, so Actual 
 - `dim_household[LCLid]` → `fact_daily_energy[LCLid]`, one to many.
 - `dim_date[date]` → `fact_daily_energy[date]`, one to many.
 - `dim_date[date]` → `dim_tou_schedule[date]`, one to many. Use this for schedule heatmaps.
+- `dim_tariff_rate[band]` → `dim_tou_schedule[band]`, one to many.
 
 Filter or slice the fact table on `scenario`. Slice on `is_estimated_tariff` to separate published-tariff spend from estimated spend.
 
